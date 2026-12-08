@@ -311,11 +311,28 @@ fn rename_cmd(
         formatter(workspace_empty_fmt, &vars)
     };
 
-    let name = escape_lua_string(workspace.trim());
-    let _ = Dispatch::call(DispatchType::Custom(
-        "hl.dsp.workspace.rename",
-        &format!("({{ workspace = {id}, name = \"{name}\" }})"),
-    ));
+    if let Err(error) = rename_workspace(id, workspace.trim(), Dispatch::call) {
+        eprintln!("Failed to rename workspace {id}: {error}");
+    }
+}
+
+fn rename_workspace(
+    id: i32,
+    name: &str,
+    mut dispatch: impl FnMut(DispatchType<'_>) -> hyprland::Result<()>,
+) -> hyprland::Result<()> {
+    let lua_args = format!(
+        "({{ workspace = {id}, name = \"{}\" }})",
+        escape_lua_string(name)
+    );
+    match dispatch(DispatchType::Custom("hl.dsp.workspace.rename", &lua_args)) {
+        Err(hyprland::error::HyprError::NotOkDispatch(reply))
+            if reply.trim() == "Invalid dispatcher" =>
+        {
+            dispatch(DispatchType::RenameWorkspace(id, Some(name)))
+        }
+        result => result,
+    }
 }
 
 fn get_workspace_name(id: i32, workspaces_name: &[(String, String)]) -> String {
@@ -2591,6 +2608,49 @@ mod tests {
         let actual = get_workspace_name(3, &config.workspaces_name);
 
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn rename_uses_lua_when_supported() {
+        rename_workspace(21, "a\"b", |kind| {
+            assert!(
+                matches!(kind, DispatchType::Custom("hl.dsp.workspace.rename", args)
+                if args == r#"({ workspace = 21, name = "a\"b" })"#)
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn rename_falls_back_when_legacy_compositor_rejects_lua() {
+        let mut calls = 0;
+        rename_workspace(21, "a\"b", |kind| {
+            calls += 1;
+            match (calls, kind) {
+                (1, DispatchType::Custom("hl.dsp.workspace.rename", _)) => Err(
+                    hyprland::error::HyprError::NotOkDispatch("Invalid dispatcher".into()),
+                ),
+                (2, DispatchType::RenameWorkspace(21, Some("a\"b"))) => Ok(()),
+                _ => panic!("unexpected rename dispatch"),
+            }
+        })
+        .unwrap();
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn rename_propagates_other_errors() {
+        let result = rename_workspace(21, "a", |kind| {
+            assert!(matches!(kind, DispatchType::Custom(_, _)));
+            Err(hyprland::error::HyprError::NotOkDispatch(
+                "invalid workspace".into(),
+            ))
+        });
+        assert!(
+            matches!(result, Err(hyprland::error::HyprError::NotOkDispatch(reply))
+            if reply == "invalid workspace")
+        );
     }
 
     #[test]
