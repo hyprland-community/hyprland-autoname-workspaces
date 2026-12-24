@@ -319,10 +319,7 @@ DEFAULT = "*{{icon}}*"
 # [initial_title_in_initial_class."(?i)kitty"]
 # "(?i)neomutt" = "neomutt"
 
-# [initial_title."(?i)kitty"]
-# "zsh" = "Zsh"
-
-# [initial_title_active."(?i)kitty"]
+# [initial_title_in_class_active."(?i)kitty"]
 # "zsh" = "*Zsh*"
 
 # Add your applications that need to be exclude
