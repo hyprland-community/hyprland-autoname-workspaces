@@ -1,3 +1,7 @@
+mod watcher;
+
+pub use watcher::ConfigWatcher;
+
 use indexmap::IndexMap;
 use regex::Regex;
 use semver::Version;
