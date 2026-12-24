@@ -311,11 +311,28 @@ fn rename_cmd(
         formatter(workspace_empty_fmt, &vars)
     };
 
-    let name = escape_lua_string(workspace.trim());
-    let _ = Dispatch::call(DispatchType::Custom(
-        "hl.dsp.workspace.rename",
-        &format!("({{ workspace = {id}, name = \"{name}\" }})"),
-    ));
+    if let Err(error) = rename_workspace(id, workspace.trim(), Dispatch::call) {
+        eprintln!("Failed to rename workspace {id}: {error}");
+    }
+}
+
+fn rename_workspace(
+    id: i32,
+    name: &str,
+    mut dispatch: impl FnMut(DispatchType<'_>) -> hyprland::Result<()>,
+) -> hyprland::Result<()> {
+    let lua_args = format!(
+        "({{ workspace = {id}, name = \"{}\" }})",
+        escape_lua_string(name)
+    );
+    match dispatch(DispatchType::Custom("hl.dsp.workspace.rename", &lua_args)) {
+        Err(hyprland::error::HyprError::NotOkDispatch(reply))
+            if reply.trim() == "Invalid dispatcher" =>
+        {
+            dispatch(DispatchType::RenameWorkspace(id, Some(name)))
+        }
+        result => result,
+    }
 }
 
 fn get_workspace_name(id: i32, workspaces_name: &[(String, String)]) -> String {
@@ -2591,6 +2608,142 @@ mod tests {
         let actual = get_workspace_name(3, &config.workspaces_name);
 
         assert_eq!(actual, expected);
+    }
+
+    // Use the real hyprland crate and a private Unix socket. Only the
+    // compositor's responses are simulated; no session or environment changes.
+    const LUA_RENAME: &str =
+        r#"j/dispatch hl.dsp.workspace.rename ({ workspace = 21, name = "a\"b" })"#;
+    const LEGACY_RENAME: &str = "j/dispatch renameworkspace 21 a\"b";
+
+    fn rename_over_ipc(script: &'static [(&str, &str)]) -> hyprland::Result<()> {
+        use hyprland::instance::Instance;
+        use std::io::{ErrorKind, Read, Write};
+        use std::os::unix::fs::DirBuilderExt;
+        use std::os::unix::net::UnixListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        struct SocketDir(PathBuf);
+        impl Drop for SocketDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = loop {
+            let i = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("haw-{}-{i}", std::process::id()));
+            match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+                Ok(()) => break SocketDir(path),
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+                Err(err) => panic!("cannot create IPC fixture directory: {err}"),
+            }
+        };
+        let listener = UnixListener::bind(dir.0.join(".socket.sock")).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let instance = Instance::from_base_socket_path(dir.0.clone()).unwrap();
+        let timeout = Duration::from_secs(2);
+        let server = std::thread::spawn(move || {
+            for &(request, response) in script {
+                let deadline = Instant::now() + timeout;
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                            assert!(Instant::now() < deadline, "missing request: {request}");
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        Err(err) => panic!("IPC accept failed: {err}"),
+                    }
+                };
+                stream.set_read_timeout(Some(timeout)).unwrap();
+                let mut bytes = vec![0; request.len()];
+                stream.read_exact(&mut bytes).expect(request);
+                assert_eq!(String::from_utf8(bytes).unwrap(), request);
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        let result = rename_workspace(21, "a\"b", |dispatch| {
+            Dispatch::instance_call(&instance, dispatch)
+        });
+        server.join().unwrap();
+        result
+    }
+
+    #[test]
+    fn rename_ipc_lua_success_needs_no_fallback() {
+        rename_over_ipc(&[(LUA_RENAME, "ok")]).unwrap();
+    }
+
+    #[test]
+    fn rename_ipc_legacy_rejection_retries_with_original_label() {
+        rename_over_ipc(&[(LUA_RENAME, "Invalid dispatcher\n"), (LEGACY_RENAME, "ok")]).unwrap();
+    }
+
+    #[test]
+    fn rename_ipc_other_rejection_is_not_retried() {
+        let result = rename_over_ipc(&[(LUA_RENAME, "invalid workspace")]);
+        assert!(
+            matches!(result, Err(hyprland::error::HyprError::NotOkDispatch(reply))
+            if reply == "invalid workspace")
+        );
+    }
+
+    #[test]
+    fn rename_ipc_legacy_failure_is_returned() {
+        let result = rename_over_ipc(&[
+            (LUA_RENAME, "Invalid dispatcher"),
+            (LEGACY_RENAME, "invalid workspace"),
+        ]);
+        assert!(
+            matches!(result, Err(hyprland::error::HyprError::NotOkDispatch(reply))
+            if reply == "invalid workspace")
+        );
+    }
+
+    #[test]
+    fn rename_uses_lua_when_supported() {
+        rename_workspace(21, "a\"b", |kind| {
+            assert!(
+                matches!(kind, DispatchType::Custom("hl.dsp.workspace.rename", args)
+                if args == r#"({ workspace = 21, name = "a\"b" })"#)
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn rename_falls_back_when_legacy_compositor_rejects_lua() {
+        let mut calls = 0;
+        rename_workspace(21, "a\"b", |kind| {
+            calls += 1;
+            match (calls, kind) {
+                (1, DispatchType::Custom("hl.dsp.workspace.rename", _)) => Err(
+                    hyprland::error::HyprError::NotOkDispatch("Invalid dispatcher".into()),
+                ),
+                (2, DispatchType::RenameWorkspace(21, Some("a\"b"))) => Ok(()),
+                _ => panic!("unexpected rename dispatch"),
+            }
+        })
+        .unwrap();
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn rename_propagates_other_errors() {
+        let result = rename_workspace(21, "a", |kind| {
+            assert!(matches!(kind, DispatchType::Custom(_, _)));
+            Err(hyprland::error::HyprError::NotOkDispatch(
+                "invalid workspace".into(),
+            ))
+        });
+        assert!(
+            matches!(result, Err(hyprland::error::HyprError::NotOkDispatch(reply))
+            if reply == "invalid workspace")
+        );
     }
 
     #[test]
