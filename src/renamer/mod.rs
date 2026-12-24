@@ -1,5 +1,6 @@
 mod formatter;
 mod icon;
+mod ipc;
 
 #[macro_use]
 mod macros;
@@ -7,8 +8,9 @@ mod macros;
 use crate::config::{Config, ConfigFile, ConfigFormatRaw};
 use crate::params::Args;
 use formatter::*;
-use hyprland::data::{Client, Clients, FullscreenMode, Workspace};
+use hyprland::data::{Client, FullscreenMode, Workspace};
 use hyprland::dispatch::{Dispatch, DispatchType};
+use hyprland::error::HyprError;
 use hyprland::event_listener::{EventListener, WorkspaceEventData};
 use hyprland::prelude::*;
 use hyprland::shared::Address;
@@ -88,7 +90,7 @@ impl Renamer {
         rename_empty_workspace(config);
 
         // Filter clients
-        let clients = get_filtered_clients(config);
+        let clients = get_filtered_clients(config)?;
 
         // Get the active client
         let active_client = get_active_client();
@@ -231,7 +233,13 @@ impl Renamer {
             _ = this.remove_workspace(wt);
         });
 
-        _ = event_listener.start_listener();
+        // Since 0.57, Hyprland identifies special and named workspaces by name,
+        // where hyprland-rs expects a number, and the listener stops with an
+        // error. Catch up on what it missed and listen again.
+        while let Err(HyprError::Internal(error)) = event_listener.start_listener() {
+            eprintln!("Restarting the event listener: {error}");
+            _ = self.rename_workspace();
+        }
     }
 
     pub fn watch_config_changes(
@@ -350,11 +358,10 @@ fn get_workspace_name(id: i32, workspaces_name: &[(String, String)]) -> String {
         .to_string()
 }
 
-fn get_filtered_clients(config: &ConfigFile) -> Vec<Client> {
-    let binding = Clients::get().unwrap();
+fn get_filtered_clients(config: &ConfigFile) -> Result<Vec<Client>, Box<dyn Error>> {
     let config_exclude = &config.exclude;
 
-    binding
+    Ok(ipc::get_clients()?
         .into_iter()
         .filter(|client| client.pid > 0)
         .filter(|client| {
@@ -362,7 +369,7 @@ fn get_filtered_clients(config: &ConfigFile) -> Vec<Client> {
                 class.is_match(&client.class) && (title.is_match(&client.title))
             })
         })
-        .collect::<Vec<Client>>()
+        .collect::<Vec<Client>>())
 }
 
 fn get_active_client() -> String {
