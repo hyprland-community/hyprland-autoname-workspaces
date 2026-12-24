@@ -2763,4 +2763,71 @@ mod tests {
         assert_eq!(escape_lua_string("1:💻 ✨"), "1:💻 ✨");
         assert_eq!(escape_lua_string(""), "");
     }
+
+    #[test]
+    fn test_first_matching_rule_in_config_file_wins() {
+        let cfg_path = std::env::temp_dir().join(format!(
+            "hyprland-autoname-workspaces-{}-first-match.toml",
+            std::process::id()
+        ));
+        std::fs::write(
+            &cfg_path,
+            r#"
+[class]
+"kitty-scratch" = "scratch"
+"kitty.*" = "term"
+"k.*" = "k"
+"[A-Z].*" = "upper"
+"DEFAULT" = "default"
+
+[title_in_class."kitty"]
+"neomutt inbox" = "inbox"
+"neomutt" = "mail"
+"n.*" = "n"
+
+[title_in_class."kit.*"]
+"neomutt" = "other mail"
+"#,
+        )
+        .unwrap();
+        let config = crate::config::read_config_file(Some(cfg_path.clone()), false, false);
+        std::fs::remove_file(cfg_path).unwrap();
+        let config = config.unwrap();
+
+        let renamer = Renamer::new(
+            Config {
+                cfg_path: None,
+                config: config.clone(),
+            },
+            Args {
+                verbose: false,
+                debug: false,
+                config: None,
+                dump: false,
+                migrate_config: false,
+            },
+        );
+        let icon = |class: &str, title: &str| {
+            renamer
+                .parse_icon(
+                    class.to_string(),
+                    class.to_string(),
+                    title.to_string(),
+                    title.to_string(),
+                    false,
+                    &config,
+                )
+                .icon()
+        };
+
+        assert_eq!(icon("kitty-scratch", "~"), "scratch");
+        assert_eq!(icon("kitty", "~"), "term");
+        assert_eq!(icon("krita", "~"), "k");
+        assert_eq!(icon("Gimp", "~"), "upper");
+        assert_eq!(icon("kitty", "neomutt inbox"), "inbox");
+        assert_eq!(icon("kitty", "neomutt"), "mail");
+        assert_eq!(icon("kitty", "nvim"), "n");
+        // No rule matches: DEFAULT, not the broader "[A-Z].*" written above it.
+        assert_eq!(icon("mpv", "~"), "default");
+    }
 }

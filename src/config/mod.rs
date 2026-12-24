@@ -1,7 +1,7 @@
+use indexmap::IndexMap;
 use regex::Regex;
 use semver::Version;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
 use std::fs::File;
@@ -54,8 +54,8 @@ fn default_workspace_formatter() -> String {
     "{id}:{delim}{clients}".to_string()
 }
 
-fn default_class() -> HashMap<String, String> {
-    HashMap::from([("DEFAULT".to_string(), " {class}".to_string())])
+fn default_class() -> IndexMap<String, String> {
+    IndexMap::from([("DEFAULT".to_string(), " {class}".to_string())])
 }
 
 // Nested serde default doesnt work.
@@ -98,33 +98,33 @@ pub struct ConfigFileRaw {
     #[serde(default)]
     pub version: String,
     #[serde(default = "default_class", alias = "icons")]
-    pub class: HashMap<String, String>,
+    pub class: IndexMap<String, String>,
     #[serde(default, alias = "active_icons", alias = "icons_active")]
-    pub class_active: HashMap<String, String>,
+    pub class_active: IndexMap<String, String>,
     #[serde(default)]
-    pub initial_class: HashMap<String, String>,
+    pub initial_class: IndexMap<String, String>,
     #[serde(default)]
-    pub initial_class_active: HashMap<String, String>,
+    pub initial_class_active: IndexMap<String, String>,
     #[serde(default)]
-    pub workspaces_name: HashMap<String, String>,
+    pub workspaces_name: IndexMap<String, String>,
     #[serde(default, alias = "title_icons")]
-    pub title_in_class: HashMap<String, HashMap<String, String>>,
+    pub title_in_class: IndexMap<String, IndexMap<String, String>>,
     #[serde(default, alias = "title_active_icons")]
-    pub title_in_class_active: HashMap<String, HashMap<String, String>>,
+    pub title_in_class_active: IndexMap<String, IndexMap<String, String>>,
     #[serde(default)]
-    pub title_in_initial_class: HashMap<String, HashMap<String, String>>,
+    pub title_in_initial_class: IndexMap<String, IndexMap<String, String>>,
     #[serde(default)]
-    pub title_in_initial_class_active: HashMap<String, HashMap<String, String>>,
+    pub title_in_initial_class_active: IndexMap<String, IndexMap<String, String>>,
     #[serde(default)]
-    pub initial_title_in_class: HashMap<String, HashMap<String, String>>,
+    pub initial_title_in_class: IndexMap<String, IndexMap<String, String>>,
     #[serde(default)]
-    pub initial_title_in_class_active: HashMap<String, HashMap<String, String>>,
+    pub initial_title_in_class_active: IndexMap<String, IndexMap<String, String>>,
     #[serde(default)]
-    pub initial_title_in_initial_class: HashMap<String, HashMap<String, String>>,
+    pub initial_title_in_initial_class: IndexMap<String, IndexMap<String, String>>,
     #[serde(default)]
-    pub initial_title_in_initial_class_active: HashMap<String, HashMap<String, String>>,
+    pub initial_title_in_initial_class_active: IndexMap<String, IndexMap<String, String>>,
     #[serde(default)]
-    pub exclude: HashMap<String, String>,
+    pub exclude: IndexMap<String, String>,
     #[serde(default)]
     pub format: ConfigFormatRaw,
 }
@@ -388,14 +388,14 @@ fn regex_with_error_logging(pattern: &str) -> Option<Regex> {
 
 /// Generates the title configuration for the application.
 ///
-/// This function accepts a nested HashMap where the outer HashMap's keys represent class names,
-/// and the inner HashMap's keys represent titles, and their values are icons.
+/// This function accepts a nested IndexMap where the outer IndexMap's keys represent class names,
+/// and the inner IndexMap's keys represent titles, and their values are icons.
 /// It returns a Vec of tuples, where the first element is a Regex object created from the class name,
 /// and the second element is a Vec of tuples containing a Regex object created from the title and the corresponding icon as a String.
 ///
 /// # Arguments
 ///
-/// * `icons` - A nested HashMap where the outer keys are class names, and the inner keys are titles with their corresponding icon values.
+/// * `icons` - A nested IndexMap where the outer keys are class names, and the inner keys are titles with their corresponding icon values.
 ///
 /// # Examples
 ///
@@ -403,7 +403,7 @@ fn regex_with_error_logging(pattern: &str) -> Option<Regex> {
 /// let title_icons = generate_title_config(title_icons_map);
 /// ```
 fn generate_title_config(
-    icons: &HashMap<String, HashMap<String, String>>,
+    icons: &IndexMap<String, IndexMap<String, String>>,
 ) -> Vec<(Regex, Vec<(Regex, String)>)> {
     icons
         .iter()
@@ -425,22 +425,28 @@ fn generate_title_config(
 
 /// Generates the icon configuration for the application.
 ///
-/// This function accepts a HashMap where the keys represent class names and the values are icons.
+/// This function accepts an IndexMap where the keys represent class names and the values are icons.
 /// It returns a Vec of tuples, where the first element is a Regex object created from the class name,
 /// and the second element is the corresponding icon as a String.
+/// Rules keep the order of the config file, except DEFAULT, which comes first.
 ///
 /// # Arguments
 ///
-/// * `icons` - A HashMap with keys as class names and values as icons.
+/// * `icons` - An IndexMap with keys as class names and values as icons.
 ///
 /// # Examples
 ///
 /// ```
 /// let icons_config = generate_icon_config(icons_map);
 /// ```
-fn generate_icon_config(icons: &HashMap<String, String>) -> Vec<(Regex, String)> {
-    icons
-        .iter()
+fn generate_icon_config(icons: &IndexMap<String, String>) -> Vec<(Regex, String)> {
+    let mut rules: Vec<_> = icons.iter().collect();
+    // The default icon is looked up as a window whose class is "DEFAULT", so
+    // a broad rule written above it must not match first.
+    rules.sort_by_key(|(class, _)| *class != "DEFAULT");
+
+    rules
+        .into_iter()
         .filter_map(|(class, icon)| {
             regex_with_error_logging(class).map(|re| (re, icon.to_string()))
         })
@@ -449,20 +455,20 @@ fn generate_icon_config(icons: &HashMap<String, String>) -> Vec<(Regex, String)>
 
 /// Generates the exclude configuration for the application.
 ///
-/// This function accepts a HashMap where the keys represent class names and the values are titles.
+/// This function accepts an IndexMap where the keys represent class names and the values are titles.
 /// It returns a Vec of tuples, where the first element is a Regex object created from the class name,
 /// and the second element is a Regex object created from the title.
 ///
 /// # Arguments
 ///
-/// * `icons` - A HashMap with keys as class names and values as titles.
+/// * `icons` - An IndexMap with keys as class names and values as titles.
 ///
 /// # Examples
 ///
 /// ```
 /// let exclude_config = generate_exclude_config(exclude_map);
 /// ```
-fn generate_exclude_config(icons: &HashMap<String, String>) -> Vec<(Regex, Regex)> {
+fn generate_exclude_config(icons: &IndexMap<String, String>) -> Vec<(Regex, Regex)> {
     icons
         .iter()
         .filter_map(|(class, title)| {
@@ -475,7 +481,7 @@ fn generate_exclude_config(icons: &HashMap<String, String>) -> Vec<(Regex, Regex
 
 /// Generates the workspaces id to name mapping
 fn generate_workspaces_name_config(
-    workspaces_name: &HashMap<String, String>,
+    workspaces_name: &IndexMap<String, String>,
 ) -> Vec<(String, String)> {
     workspaces_name
         .iter()
@@ -492,12 +498,11 @@ fn generate_workspaces_name_config(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
 
     #[test]
     fn test_generate_title_config() {
-        let mut title_icons_map: HashMap<String, HashMap<String, String>> = HashMap::new();
-        let mut inner_map: HashMap<String, String> = HashMap::new();
+        let mut title_icons_map: IndexMap<String, IndexMap<String, String>> = IndexMap::new();
+        let mut inner_map: IndexMap<String, String> = IndexMap::new();
         inner_map.insert("Title1".to_string(), "Icon1".to_string());
         title_icons_map.insert("Class1".to_string(), inner_map);
 
@@ -512,7 +517,7 @@ mod tests {
 
     #[test]
     fn test_generate_icon_config() {
-        let mut list_class: HashMap<String, String> = HashMap::new();
+        let mut list_class: IndexMap<String, String> = IndexMap::new();
         list_class.insert("Class1".to_string(), "Icon1".to_string());
 
         let icons_config = generate_icon_config(&list_class);
@@ -524,7 +529,7 @@ mod tests {
 
     #[test]
     fn test_generate_exclude_config() {
-        let mut list_exclude: HashMap<String, String> = HashMap::new();
+        let mut list_exclude: IndexMap<String, String> = IndexMap::new();
         list_exclude.insert("Class1".to_string(), "Title1".to_string());
 
         let exclude_config = generate_exclude_config(&list_exclude);
@@ -554,5 +559,96 @@ mod tests {
         let config2 = read_config_file(Some(cfg_path.clone()), false, false).unwrap();
         let format2 = config2.format.clone();
         assert_eq!(format, format2);
+    }
+
+    const ORDERED_CONFIG: &str = r#"
+[class]
+"(?i)kitty-scratch" = "scratch"
+"(?i)kitty.*" = "term"
+"(?i)k.*" = "k"
+"[A-Z].*" = "upper"
+".*" = "any"
+"DEFAULT" = "default"
+
+[title_in_class."(?i)kitty"]
+"(?i)neomutt inbox" = "inbox"
+"(?i)neomutt" = "mail"
+"(?i)n.*" = "n"
+".*" = "title"
+
+[title_in_class."(?i)kit.*"]
+"(?i)neomutt" = "other mail"
+
+[title_in_class.".*"]
+"(?i)neomutt" = "any mail"
+
+[exclude]
+"(?i)fcitx" = ".*"
+"(?i)f.*" = "^$"
+"[Ss]team" = "^$"
+"" = "^$"
+"#;
+
+    fn write_config(name: &str, content: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("{BIN_NAME}-{}-{name}", process::id()));
+        fs::write(&path, content).unwrap();
+        path
+    }
+
+    fn assert_rules_in_file_order(config: &ConfigFile) {
+        let class: Vec<_> = config.class.iter().map(|(re, _)| re.as_str()).collect();
+        // DEFAULT is the last rule in the file and the first one checked.
+        assert_eq!(
+            class,
+            [
+                "DEFAULT",
+                "(?i)kitty-scratch",
+                "(?i)kitty.*",
+                "(?i)k.*",
+                "[A-Z].*",
+                ".*"
+            ]
+        );
+
+        let title_class: Vec<_> = config
+            .title_in_class
+            .iter()
+            .map(|(re, _)| re.as_str())
+            .collect();
+        assert_eq!(title_class, ["(?i)kitty", "(?i)kit.*", ".*"]);
+
+        let titles: Vec<_> = config.title_in_class[0]
+            .1
+            .iter()
+            .map(|(re, _)| re.as_str())
+            .collect();
+        assert_eq!(
+            titles,
+            ["(?i)neomutt inbox", "(?i)neomutt", "(?i)n.*", ".*"]
+        );
+
+        let exclude: Vec<_> = config.exclude.iter().map(|(re, _)| re.as_str()).collect();
+        assert_eq!(exclude, ["(?i)fcitx", "(?i)f.*", "[Ss]team", ""]);
+    }
+
+    #[test]
+    fn test_rules_keep_config_file_order() {
+        let path = write_config("order.toml", ORDERED_CONFIG);
+        let config = read_config_file(Some(path.clone()), false, false);
+        fs::remove_file(path).unwrap();
+
+        assert_rules_in_file_order(&config.unwrap());
+    }
+
+    #[test]
+    fn test_migrated_config_keeps_rule_order() {
+        let path = write_config("migrate.toml", ORDERED_CONFIG);
+        read_config_file(Some(path.clone()), false, true).unwrap();
+        let migrated = fs::read_to_string(&path).unwrap();
+        let config = read_config_file(Some(path.clone()), false, false);
+        fs::remove_file(path).unwrap();
+
+        assert!(migrated.contains(&format!("version = \"{VERSION}\"")));
+        assert_rules_in_file_order(&config.unwrap());
     }
 }

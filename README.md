@@ -84,6 +84,20 @@ DEFAULT = "{class}: {title}"
 ...
 ```
 
+- When several rules match the same window, the first one in the config file wins, so put specific rules above broad ones.
+
+`DEFAULT` can go anywhere: it is only used when no other rule matches.
+
+Title rules work the same way: only the first `title_in_class` section that matches the class is used, then the first title in it that matches.
+
+Example:
+
+```
+[class]
+"kitty-scratch" = "scratchpad"
+"kitty.*" = "term" # any other kitty window
+```
+
 - You can exclude applications in the `[exclude]` with `class = title`.
 
 In the `exclude` part, the key is the window `class`, and the value the `title`.
