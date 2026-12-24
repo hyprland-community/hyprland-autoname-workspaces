@@ -87,7 +87,7 @@ DEFAULT = "{class}: {title}"
 - You can exclude applications in the `[exclude]` with `class = title`.
 
 In the `exclude` part, the key is the window `class`, and the value the `title`.
-You can use `""` in order to exclude window with empty title and `".*"` as value to match all title of a class name.
+You can use `"^$"` as value to exclude windows with an empty title and `".*"` to match all title of a class name.
 
 Example:
 
@@ -95,8 +95,7 @@ Example:
 ...
 [exclude]
 "(?i)fcitx" = ".*" # will match all title for fcitx
-"[Ss]team" = "Friends list.*"
-"[Ss]team" = "^$" # will match and exclude all Steam class with empty title (some popups)
+"[Ss]team" = "^(Friends List.*)?$" # will match the Steam friends list and all Steam windows with an empty title (some popups)
 ```
 
 - You can match on title with `[title_in_class.classname]` and `[title_in_class_active.class]` with `"a word in the title" = "icons"`.
@@ -107,28 +106,29 @@ Example:
 
 ```
 ...
-[title."(xterm|(?i)kitty|alacritty)"]
+[title_in_class."(xterm|(?i)kitty|alacritty)"]
 "(?i)neomutt" = "mail"
 ncdu = "file manager"
 
-[title."(firefox|chrom.*)"]
+[title_in_class."(firefox|chrom.*)"]
 youtube = "yt"
 google = "gg"
 
-[title_active."(firefox|chrom.*)"]
+[title_in_class_active."(firefox|chrom.*)"]
 youtube = "<span color='red'>yt</span>"
 google = "<span color='blue'>{icon}</span>"
 ...
 
 ```
 
-- You can deduplicate icons with the `dedup` parameter in the `root` section of config file.
+- You can deduplicate icons with the `dedup` parameter in the `[format]` section of config file.
 
 ```
+[format]
 dedup = true
 dedup_inactive_fullscreen = true
 ...
-[title."(xterm|(?i)kitty|alacritty)"]
+[title_in_class."(xterm|(?i)kitty|alacritty)"]
 "(?i)neomutt" = "mail"
 ncdu = "file manager"
 ...
@@ -139,7 +139,7 @@ ncdu = "file manager"
 
 workspace:
 
-- client
+- clients
 - id (or id_long)
 - name (use value from `[workspaces_name]` mapping)
 - delim
@@ -147,8 +147,8 @@ workspace:
 clients:
 
 - icon
-- counter_s, counter_unfocused_s, counter, counter_unfocused
-- class, iitle
+- counter_sup, counter_unfocused_sup, counter, counter_unfocused
+- class, title
 - delim
 - match1, match2, match3, matchN (for regex captures)
 
@@ -161,7 +161,7 @@ delim = " " # NARROW NO-BREAK SPACE
 workspace = "<span color='red'>{id}:</span>{delim}{clients}"
 workspace_empty = "<span color='red'>{id}</span>"
 client = "{icon}{delim}"
-client_active = "<span color="red">{icon}</span>{delim}"
+client_active = "<span color='red'>{icon}</span>{delim}"
 client_dup = "{icon}{counter_sup}{delim}"
 client_dup_fullscreen = "[{icon}]{delim}{icon}{counter_unfocused_sup}"
 client_fullscreen = "[{icon}]{delim}"

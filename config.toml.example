@@ -34,7 +34,7 @@ DEFAULT="{icon}"
 "(?i)youtube" = "ꟳ"
 "(?i)twitch" = "ꟳ"
 
-[title_active."(firefox|chrom.*)"]
+[title_in_class_active."(firefox|chrom.*)"]
 "(?i)twitch" = "<span color='purple'>{icon}</span>"
 
 # [title_in_initial_class."(?i)kitty"]
@@ -43,10 +43,7 @@ DEFAULT="{icon}"
 # [initial_title_in_initial_class."(?i)kitty"]
 # "(?i)neomutt" = "neomutt"
 
-# [initial_title."(?i)kitty"]
-# "zsh" = "Zsh"
-
-# [initial_title_active."(?i)kitty"]
+# [initial_title_in_class_active."(?i)kitty"]
 # "zsh" = "*Zsh*"
 
 [workspaces_name]
