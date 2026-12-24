@@ -8,18 +8,11 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - uses: actions-rs/toolchain@v1
-        name: Install Rust Toolchain
-        with:
-          toolchain: stable
-          components: clippy
-          override: true
+      - name: Install Rust Toolchain
+        run: rustup toolchain install stable --profile minimal --component clippy --no-self-update && rustup default stable
 
       - uses: Swatinem/rust-cache@v2
         name: Add caching
 
-      - uses: actions-rs/clippy-check@v1
-        name: Lint and Check codebase with Clippy
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          args: --all-features --verbose
+      - name: Lint and Check codebase with Clippy
+        run: cargo clippy --all-features --verbose
