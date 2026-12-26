@@ -5,7 +5,7 @@ mod ipc;
 #[macro_use]
 mod macros;
 
-use crate::config::{Config, ConfigFile, ConfigFormatRaw};
+use crate::config::{read_config_file, Config, ConfigFile, ConfigFormatRaw, ConfigWatcher};
 use crate::params::Args;
 use formatter::*;
 use hyprland::data::{Client, FullscreenMode, Workspace};
@@ -15,7 +15,6 @@ use hyprland::event_listener::{EventListener, WorkspaceEventData};
 use hyprland::prelude::*;
 use hyprland::shared::Address;
 use icon::{IconConfig, IconStatus};
-use inotify::{Inotify, WatchMask};
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::path::PathBuf;
@@ -248,21 +247,16 @@ impl Renamer {
     ) -> Result<(), Box<dyn Error + '_>> {
         match &cfg_path {
             Some(cfg_path) => {
+                let mut watcher = ConfigWatcher::new(cfg_path)?;
                 loop {
-                    // Watch for modify events.
-                    let mut notify = Inotify::init()?;
-
-                    notify.watches().add(cfg_path, WatchMask::MODIFY)?;
-                    let mut buffer = [0; 1024];
-                    notify.read_events_blocking(&mut buffer)?.last();
+                    watcher.wait_for_save()?;
 
                     println!("Reloading config !");
-                    // Clojure to force quick release of lock
-                    {
-                        match Config::new(cfg_path.clone(), false, false) {
-                            Ok(config) => self.cfg.lock()?.config = config.config,
-                            Err(err) => println!("Unable to reload config: {err:?}"),
-                        }
+                    // Not Config::new, it would write a default config if an
+                    // editor has just moved the file away.
+                    match read_config_file(Some(cfg_path.clone()), false, false) {
+                        Ok(config) => self.cfg.lock()?.config = config,
+                        Err(err) => println!("Unable to reload config: {err:?}"),
                     }
 
                     // Handle event
