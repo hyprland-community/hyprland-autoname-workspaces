@@ -135,6 +135,8 @@ google = "<span color='blue'>{icon}</span>"
 
 ```
 
+In the `_active` sections, `{icon}` is the icon that the window has when it isn't active.
+
 - You can deduplicate icons with the `dedup` parameter in the `[format]` section of config file.
 
 ```

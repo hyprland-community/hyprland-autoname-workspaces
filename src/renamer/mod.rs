@@ -5,7 +5,7 @@ mod ipc;
 #[macro_use]
 mod macros;
 
-use crate::config::{read_config_file, Config, ConfigFile, ConfigFormatRaw, ConfigWatcher};
+use crate::config::{read_config_file, Config, ConfigFile, ConfigWatcher};
 use crate::params::Args;
 use formatter::*;
 use hyprland::data::{Client, FullscreenMode, Workspace};
@@ -45,7 +45,8 @@ pub struct AppClient {
 
 impl PartialEq for AppClient {
     fn eq(&self, other: &Self) -> bool {
-        self.matched_rule == other.matched_rule
+        self.matched_rule.is_same_rule(&other.matched_rule)
+            && self.shown_icon() == other.shown_icon()
             && self.is_active == other.is_active
             && (self.is_dedup_inactive_fullscreen || self.is_fullscreen == other.is_fullscreen)
     }
@@ -68,6 +69,16 @@ impl AppClient {
             is_dedup_inactive_fullscreen,
             matched_rule,
         }
+    }
+
+    /// The icon with its placeholders filled in, to compare what is shown: the
+    /// same rule gives different icons if it uses the class or the title.
+    fn shown_icon(&self) -> String {
+        let mut vars = self.matched_rule.captures().unwrap_or_default();
+        vars.insert("class".to_string(), self.class.clone());
+        vars.insert("title".to_string(), self.title.clone());
+
+        formatter(&self.matched_rule.icon(), &vars)
     }
 }
 
@@ -98,15 +109,20 @@ impl Renamer {
         let workspaces = self.get_workspaces_from_clients(clients, active_client, config)?;
         let workspace_ids: HashSet<_> = workspaces.iter().map(|w| w.id).collect();
 
-        // Generate workspace strings
-        let workspaces_strings = self.generate_workspaces_string(workspaces, config);
+        // Generate workspace names. The full names are compared, not only the
+        // clients, so a reload that changes the format is applied too.
+        let workspaces_names = self
+            .generate_workspaces_string(workspaces, config)
+            .into_iter()
+            .map(|(id, clients)| (id, format_workspace_name(id, &clients, config)))
+            .collect();
 
         // Filter out unchanged workspaces
-        let altered_workspaces = self.get_altered_workspaces(&workspaces_strings)?;
+        let altered_workspaces = self.get_altered_workspaces(&workspaces_names)?;
 
-        altered_workspaces.iter().for_each(|(&id, clients)| {
-            rename_cmd(id, clients, &config.format, &config.workspaces_name);
-        });
+        altered_workspaces
+            .iter()
+            .for_each(|(&id, name)| rename_cmd(id, name));
 
         self.update_cache(&altered_workspaces, &workspace_ids)?;
 
@@ -198,13 +214,16 @@ impl Renamer {
             .collect())
     }
 
-    pub fn reset_workspaces(&self, config: ConfigFile) -> Result<(), Box<dyn Error + '_>> {
+    pub fn reset_workspaces(&self) -> Result<(), Box<dyn Error + '_>> {
+        // The current config, it may have been reloaded since the start.
+        let config = &self.cfg.lock()?.config.clone();
+
         self.workspace_strings_cache.lock()?.clear();
 
         self.known_workspaces
             .lock()?
             .iter()
-            .for_each(|&id| rename_cmd(id, "", &config.format, &config.workspaces_name));
+            .for_each(|&id| rename_cmd(id, &format_workspace_name(id, "", config)));
 
         Ok(())
     }
@@ -276,7 +295,10 @@ impl Renamer {
 fn rename_empty_workspace(config: &ConfigFile) {
     _ = Workspace::get_active().map(|workspace| {
         if workspace.windows == 0 {
-            rename_cmd(workspace.id, "", &config.format, &config.workspaces_name);
+            rename_cmd(
+                workspace.id,
+                &format_workspace_name(workspace.id, "", config),
+            );
         }
     });
 }
@@ -288,16 +310,12 @@ fn escape_lua_string(name: &str) -> String {
         .replace('\r', "\\r")
 }
 
-fn rename_cmd(
-    id: i32,
-    clients: &str,
-    config_format: &ConfigFormatRaw,
-    workspaces_name: &[(String, String)],
-) {
+fn format_workspace_name(id: i32, clients: &str, config: &ConfigFile) -> String {
+    let config_format = &config.format;
     let workspace_fmt = &config_format.workspace.to_string();
     let workspace_empty_fmt = &config_format.workspace_empty.to_string();
     let id_two_digits = format!("{:02}", id);
-    let workspace_name = get_workspace_name(id, workspaces_name);
+    let workspace_name = get_workspace_name(id, &config.workspaces_name);
 
     let mut vars = HashMap::from([
         ("id".to_string(), id.to_string()),
@@ -313,7 +331,11 @@ fn rename_cmd(
         formatter(workspace_empty_fmt, &vars)
     };
 
-    if let Err(error) = rename_workspace(id, workspace.trim(), Dispatch::call) {
+    workspace.trim().to_string()
+}
+
+fn rename_cmd(id: i32, name: &str) {
+    if let Err(error) = rename_workspace(id, name, Dispatch::call) {
         eprintln!("Failed to rename workspace {id}: {error}");
     }
 }
@@ -367,9 +389,7 @@ fn get_filtered_clients(config: &ConfigFile) -> Result<Vec<Client>, Box<dyn Erro
 }
 
 fn get_active_client() -> String {
-    Client::get_active()
-        .unwrap_or(None)
-        .map(|x| x.address)
+    ipc::get_active_address()
         .unwrap_or(Address::new("0"))
         .to_string()
 }
@@ -2473,7 +2493,7 @@ mod tests {
         }
 
         // Test cache reset
-        renamer.reset_workspaces(config.clone()).unwrap();
+        renamer.reset_workspaces().unwrap();
         assert_eq!(renamer.workspace_strings_cache.lock().unwrap().len(), 0);
     }
 
@@ -2609,6 +2629,22 @@ mod tests {
         let actual = get_workspace_name(3, &config.workspaces_name);
 
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_workspace_name_follows_the_format() {
+        let mut config = crate::config::read_config_file(None, false, false).unwrap();
+        assert_eq!(format_workspace_name(1, "term", &config), "1: term");
+        assert_eq!(format_workspace_name(1, "", &config), "1");
+
+        // Same clients, but a reload changed the format and the names.
+        config.format.workspace = "{name} [{clients}] ".to_string();
+        config.format.workspace_empty = "{id_long}".to_string();
+        config
+            .workspaces_name
+            .push(("1".to_string(), "one".to_string()));
+        assert_eq!(format_workspace_name(1, "term", &config), "one [term]");
+        assert_eq!(format_workspace_name(1, "", &config), "01");
     }
 
     // Use the real hyprland crate and a private Unix socket. Only the
@@ -2823,5 +2859,126 @@ mod tests {
         assert_eq!(icon("kitty", "nvim"), "n");
         // No rule matches: DEFAULT, not the broader "[A-Z].*" written above it.
         assert_eq!(icon("mpv", "~"), "default");
+    }
+
+    /// A renamer and its config, read from the given config file content.
+    fn renamer_from(name: &str, content: &str) -> (Arc<Renamer>, ConfigFile) {
+        let cfg_path = std::env::temp_dir().join(format!(
+            "hyprland-autoname-workspaces-{}-{name}.toml",
+            std::process::id()
+        ));
+        std::fs::write(&cfg_path, content).unwrap();
+        let config = crate::config::read_config_file(Some(cfg_path.clone()), false, false);
+        std::fs::remove_file(cfg_path).unwrap();
+        let config = config.unwrap();
+
+        let renamer = Renamer::new(
+            Config {
+                cfg_path: None,
+                config: config.clone(),
+            },
+            Args {
+                verbose: false,
+                debug: false,
+                config: None,
+                dump: false,
+                migrate_config: false,
+            },
+        );
+
+        (renamer, config)
+    }
+
+    /// The icons of one workspace with the given (class, title, is_active) windows.
+    fn icons(renamer: &Renamer, config: &ConfigFile, windows: &[(&str, &str, bool)]) -> String {
+        let clients = windows
+            .iter()
+            .map(|&(class, title, is_active)| AppClient {
+                class: class.to_string(),
+                title: title.to_string(),
+                initial_class: class.to_string(),
+                initial_title: title.to_string(),
+                is_active,
+                is_fullscreen: FullscreenMode::None,
+                is_dedup_inactive_fullscreen: false,
+                matched_rule: renamer.parse_icon(
+                    class.to_string(),
+                    class.to_string(),
+                    title.to_string(),
+                    title.to_string(),
+                    is_active,
+                    config,
+                ),
+            })
+            .collect();
+
+        renamer.generate_workspaces_string(vec![AppWorkspace::new(1, clients)], config)[&1].clone()
+    }
+
+    #[test]
+    fn test_icon_placeholder_in_active_rules() {
+        let (renamer, config) = renamer_from(
+            "active-icon",
+            r#"
+[class]
+"kitty" = "term"
+"DEFAULT" = "{class}"
+
+[class_active]
+"kitty" = "<{icon}>"
+"DEFAULT" = "*{icon}*"
+
+[title_in_class."firefox"]
+"google (.*)" = "gg {match1}"
+
+[title_in_class_active."firefox"]
+"google" = "[{icon}]"
+"youtube" = "({icon})"
+"#,
+        );
+        let icon = |class, title| icons(&renamer, &config, &[(class, title, true)]);
+
+        assert_eq!(icon("kitty", "~"), "<term>");
+        // No rule matches: the default icon in the default active one.
+        assert_eq!(icon("mpv", "~"), "*mpv*");
+        // The captures are those of the rule the icon comes from.
+        assert_eq!(icon("firefox", "google maps"), "[gg maps]");
+        assert_eq!(icon("firefox", "youtube"), "(firefox)");
+    }
+
+    #[test]
+    fn test_dedup_compares_the_icons_shown() {
+        let (renamer, config) = renamer_from(
+            "dedup-shown",
+            r#"
+[format]
+dedup = true
+client_dup = "{icon}x{counter}"
+
+[class]
+"DEFAULT" = "{class}"
+
+[title_in_class."foot"]
+"neomutt.*" = "mail"
+"emerge: (.*)" = "{match1}"
+"#,
+        );
+        let icons = |windows: &[_]| icons(&renamer, &config, windows);
+
+        // The same rule, but another icon
+        assert_eq!(
+            icons(&[("foo", "~", false), ("bar", "~", false)]),
+            "foo bar"
+        );
+        assert_eq!(
+            icons(&[("foot", "emerge: a", false), ("foot", "emerge: b", false)]),
+            "a b"
+        );
+        // Another title, but the same rule and icon
+        assert_eq!(icons(&[("foo", "a", false), ("foo", "b", false)]), "foox2");
+        assert_eq!(
+            icons(&[("foot", "neomutt a", false), ("foot", "neomutt b", false)]),
+            "mailx2"
+        );
     }
 }
