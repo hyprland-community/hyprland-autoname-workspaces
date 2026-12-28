@@ -1,4 +1,5 @@
 use hyprland::data::Client;
+use hyprland::shared::Address;
 use serde_json::Value;
 use std::env;
 use std::error::Error;
@@ -20,8 +21,32 @@ fn parse_clients(json: &str) -> serde_json::Result<Vec<Client>> {
     serde_json::from_str::<Vec<Value>>(json)?
         .into_iter()
         .filter(|client| client["workspace"]["id"].is_i64())
-        .map(serde_json::from_value)
+        .map(|mut client| {
+            clamp_to_i16(&mut client, "at");
+            clamp_to_i16(&mut client, "size");
+            serde_json::from_value(client)
+        })
         .collect()
+}
+
+/// hyprland-rs reads positions and sizes as `i16`, but with a scrolling layout
+/// a window can be further away. It only has to stay the last one in order.
+fn clamp_to_i16(client: &mut Value, field: &str) {
+    let values = client.get_mut(field).and_then(Value::as_array_mut);
+    for value in values.into_iter().flatten() {
+        if let Some(number) = value.as_i64() {
+            *value = number.clamp(i16::MIN.into(), i16::MAX.into()).into();
+        }
+    }
+}
+
+/// Returns the address of the active window, if any.
+///
+/// `Client::get_active()` fails on the same windows as `Clients::get()`.
+pub fn get_active_address() -> Option<Address> {
+    let response = request(&socket_path().ok()?, "j/activewindow").ok()?;
+    let client: Value = serde_json::from_str(&response).ok()?;
+    Some(Address::new(client["address"].as_str()?))
 }
 
 fn request(socket: &Path, command: &str) -> std::io::Result<String> {
@@ -125,6 +150,19 @@ mod tests {
         let clients = parse_clients(&json).unwrap();
         assert_eq!(classes(&clients), ["scratchpad", "kitty"]);
         assert_eq!(clients[0].workspace.id, -98);
+    }
+
+    #[test]
+    fn far_away_clients_are_kept() {
+        let json = format!(
+            "[{},{}]",
+            client("far", NUMBERED).replace("[22, 62]", "[40000, -40000]"),
+            client("near", NUMBERED)
+        );
+        let clients = parse_clients(&json).unwrap();
+        assert_eq!(classes(&clients), ["far", "near"]);
+        assert_eq!(clients[0].at, (i16::MAX, i16::MIN));
+        assert_eq!(clients[1].at, (22, 62));
     }
 
     #[test]

@@ -36,7 +36,7 @@ fn main() {
 
     thread::spawn(move || {
         if signals.forever().next().is_some() {
-            match final_renamer.reset_workspaces(cfg.config) {
+            match final_renamer.reset_workspaces() {
                 Err(_) => println!("Workspaces name can't be cleared"),
                 Ok(_) => println!("Workspaces name cleared, bye"),
             };

@@ -2,6 +2,7 @@ use crate::renamer::IconConfig::*;
 use crate::renamer::IconStatus::*;
 use crate::renamer::{ConfigFile, Renamer};
 use std::collections::HashMap;
+use std::mem::discriminant;
 
 type Rule = String;
 type Icon = String;
@@ -26,6 +27,18 @@ impl IconConfig {
     pub fn icon(&self) -> Icon {
         let (_, icon, _) = self.get();
         icon
+    }
+
+    fn icon_mut(&mut self) -> &mut Icon {
+        match self {
+            Default(icon)
+            | Class(_, icon)
+            | InitialClass(_, icon)
+            | TitleInClass(_, icon, _)
+            | TitleInInitialClass(_, icon, _)
+            | InitialTitleInClass(_, icon, _)
+            | InitialTitleInInitialClass(_, icon, _) => icon,
+        }
     }
 
     pub fn captures(&self) -> Captures {
@@ -66,6 +79,36 @@ impl IconStatus {
         match self {
             Active(config) | Inactive(config) => config.captures(),
         }
+    }
+
+    /// Whether both come from the same rule, whatever its captures.
+    pub fn is_same_rule(&self, other: &IconStatus) -> bool {
+        match (self, other) {
+            (Active(a), Active(b)) | (Inactive(a), Inactive(b)) => {
+                discriminant(a) == discriminant(b) && a.get().0 == b.get().0
+            }
+            _ => false,
+        }
+    }
+
+    /// Replaces `{icon}` in the icon of an active rule with the icon that the
+    /// window has when it isn't active.
+    fn fill_inactive_icon(mut self, inactive: &IconStatus) -> Self {
+        if let Active(config) = &mut self {
+            let icon = config.icon_mut();
+            if icon.contains("{icon}") {
+                // The active rule has captures of its own.
+                let inactive_icon = inactive
+                    .captures()
+                    .unwrap_or_default()
+                    .iter()
+                    .fold(inactive.icon(), |icon, (name, value)| {
+                        icon.replace(&format!("{{{name}}}"), value)
+                    });
+                *icon = icon.replace("{icon}", &inactive_icon);
+            }
+        }
+        self
     }
 }
 
@@ -204,10 +247,11 @@ impl Renamer {
             .unwrap_or(icon_default.clone());
 
         if is_active {
-            icon_active.unwrap_or(match icon {
-                Some(i) => i,
-                None => icon_default_active,
-            })
+            let inactive = icon.clone().unwrap_or(icon_default);
+            icon_active
+                .or(icon)
+                .unwrap_or(icon_default_active)
+                .fill_inactive_icon(&inactive)
         } else {
             icon.unwrap_or_else(|| {
                 if self.args.verbose {

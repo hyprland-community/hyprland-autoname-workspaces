@@ -284,7 +284,6 @@ pub fn create_default_config(cfg_path: &PathBuf) -> Result<String, Box<dyn Error
 # client_fullscreen = "[{{icon}}]"
 # client_dup = "{{client}}{{counter_sup}}"
 # client_dup_fullscreen = "[{{icon}}]{{delim}}{{icon}}{{counter_unfocused}}"
-# client_dup_active = "*{{icon}}*{{delim}}{{icon}}{{counter_unfocused}}"
 
 [class]
 # Add your icons mapping
@@ -331,7 +330,7 @@ DEFAULT = "*{{icon}}*"
 # You can put an empty title to exclude based on
 # class name only, "" make the job.
 [exclude]
-"" = "^$" # prevent displaying icon for empty class
+"" = "^$" # prevent displaying icon for windows with an empty title
 "(?i)fcitx" = ".*" # will match all title for fcitx
 "(?i)TestApp" = "" # will match all title for TestApp
 aProgram = "^$" # will match null title for aProgram

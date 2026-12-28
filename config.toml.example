@@ -142,4 +142,4 @@ nemo = ""
 zoom = ""
 
 [exclude]
-"" = "^$" # prevent displaying clients with empty class
+"" = "^$" # prevent displaying windows with an empty title
