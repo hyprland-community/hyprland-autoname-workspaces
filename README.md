@@ -70,9 +70,11 @@ _For all parameters, check the `config.toml.example` in this repository._
 
 The config file can be specified using the `-c <CONFIG>` option, otherwise it defaults to `~/.config/hyprland-autoname-workspaces/config.toml`. If you specify a path that doesn't exist, a default configuration file will be generated.
 
+If a new release changes the config format, the app asks you to run `hyprland-autoname-workspaces --migrate-config`. This rewrites the file in the new format without your comments, so keep a copy if you need them. The `version` in the file is the version of that format, so there is no need to change it when you update the app.
+
 _You can use regex everywhere, and its case sensitive by default_
 
-Edit the mapping of applications with `class = "icon"` in the `[icons]` part.
+Edit the mapping of applications with `class = "icon"` in the `[class]` part.
 
 In icons value, you can use the placeholders `{class}`, `{title}` and `{match1}`, `{match2}` if you use regex captures.
 
@@ -194,6 +196,6 @@ _Hint_: You can find hyprland class names for currently running apps using: `hyp
 
 _Hint_: Feel free to adapt and use this [script](https://github.com/Psykopear/i3autoname/blob/master/scripts/generate_icons.py) to generate your config file. This is untested for the moment.
 
-_Hint_: You can bootstrap your `[icons]` with the `contrib/generate_icons.py` script.
+_Hint_: You can bootstrap your `[class]` with the `contrib/generate_icons.py` script.
 
 _Hint_: All styling param that you can use with `<span>` are here: https://docs.gtk.org/Pango/pango_markup.html

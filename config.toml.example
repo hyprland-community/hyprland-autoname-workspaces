@@ -1,4 +1,5 @@
-version = "1.2.2"
+# Config format, not the app version. Only --migrate-config needs to change it.
+version = "1.1.0"
 
 [format]
 dedup = true

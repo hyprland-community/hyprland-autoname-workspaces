@@ -5,7 +5,7 @@ pub use watcher::ConfigWatcher;
 use indexmap::IndexMap;
 use regex::Regex;
 use semver::Version;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::error::Error;
 use std::fs;
 use std::fs::File;
@@ -13,8 +13,16 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process;
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 const BIN_NAME: &str = env!("CARGO_BIN_NAME");
+
+/// The release that last changed the config format, which is not the app version.
+/// Files from an older release get the `--migrate-config` prompt.
+///
+/// Raise it, to the release that will ship the change, only when a file that works
+/// today would stop working: a setting is renamed, removed or read differently.
+/// `ConfigFileRaw::migrate` then has to convert the old settings.
+/// A new optional setting needs no migration, so leave this alone.
+const CONFIG_VERSION: &str = "1.1.0";
 
 #[derive(Default, Clone, Debug)]
 pub struct Config {
@@ -97,6 +105,25 @@ pub struct ConfigFormatRaw {
     pub client_dup_fullscreen: String,
 }
 
+type TitleRules = IndexMap<String, IndexMap<String, String>>;
+
+/// Reads the title rules of the 1.0 format. Anything else under these names is
+/// ignored, as it always was, instead of making the whole config unreadable.
+fn legacy_title_rules<'de, D: Deserializer<'de>>(deserializer: D) -> Result<TitleRules, D::Error> {
+    let value = toml::Value::deserialize(deserializer)?;
+    Ok(value.try_into().unwrap_or_default())
+}
+
+/// Adds the old rules after the current ones, which win when both have the same key.
+fn merge_title_rules(rules: &mut TitleRules, old_rules: TitleRules) {
+    for (class, titles) in old_rules {
+        let current = rules.entry(class).or_default();
+        for (title, icon) in titles {
+            current.entry(title).or_insert(icon);
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct ConfigFileRaw {
     #[serde(default)]
@@ -131,6 +158,22 @@ pub struct ConfigFileRaw {
     pub exclude: IndexMap<String, String>,
     #[serde(default)]
     pub format: ConfigFormatRaw,
+    // Names from before 1.1.0. They have no effect until the config is migrated.
+    #[serde(
+        default,
+        rename = "title",
+        alias = "icons_title",
+        deserialize_with = "legacy_title_rules",
+        skip_serializing
+    )]
+    pub legacy_title: TitleRules,
+    #[serde(
+        default,
+        rename = "title_active",
+        deserialize_with = "legacy_title_rules",
+        skip_serializing
+    )]
+    pub legacy_title_active: TitleRules,
 }
 
 #[derive(Default, Debug, Clone)]
@@ -170,8 +213,26 @@ impl Config {
 }
 
 impl ConfigFileRaw {
+    fn needs_migration(&self) -> Result<bool, Box<dyn Error>> {
+        if !self.legacy_title.is_empty() || !self.legacy_title_active.is_empty() {
+            return Ok(true);
+        }
+        // The version key came with the 1.1.0 names, so a file that has neither the
+        // key nor the old names is read as a 1.1.0 one.
+        let version = Version::parse(&self.version).unwrap_or(Version::new(1, 1, 0));
+        Ok(version < Version::parse(CONFIG_VERSION)?)
+    }
+
     pub fn migrate(&mut self, cfg_path: &Option<PathBuf>) -> Result<(), Box<dyn Error>> {
-        self.version = VERSION.to_string();
+        merge_title_rules(
+            &mut self.title_in_class,
+            std::mem::take(&mut self.legacy_title),
+        );
+        merge_title_rules(
+            &mut self.title_in_class_active,
+            std::mem::take(&mut self.legacy_title_active),
+        );
+        self.version = CONFIG_VERSION.to_string();
         let config_updated = toml::to_string(&self)?;
         if let Some(path) = cfg_path {
             let config_file = &mut File::create(path)?;
@@ -242,24 +303,27 @@ fn migrate_config_file(
     migrate_config: bool,
     cfg_path: Option<PathBuf>,
 ) -> Result<(), Box<dyn Error>> {
-    let default_version = Version::parse("1.0.0")?;
-    let actual_version = Version::parse(&config.version).unwrap_or(default_version);
-    let last_version = Version::parse(VERSION)?;
-    let need_migrate = actual_version < last_version;
-    if need_migrate {
-        println!("Config in version {actual_version} need to be updated in version {last_version}, run: {BIN_NAME} --migrate-config");
-    }
-    if need_migrate && migrate_config {
-        config
-            .migrate(&cfg_path)
-            .map_err(|e| format!("Unable to migrate config {e:?}"))?;
+    let Some(path) = &cfg_path else {
+        return Ok(());
     };
+    match (config.needs_migration()?, migrate_config) {
+        (true, true) => config
+            .migrate(&cfg_path)
+            .map_err(|e| format!("Unable to migrate config {e:?}"))?,
+        (true, false) => println!(
+            "The config format has changed and {path:?} needs an update, run: {BIN_NAME} --migrate-config"
+        ),
+        (false, true) => println!("Config file {path:?} is up to date, nothing to migrate"),
+        (false, false) => {}
+    }
     Ok(())
 }
 
 pub fn create_default_config(cfg_path: &PathBuf) -> Result<String, Box<dyn Error + 'static>> {
     // TODO: maybe we should dump the config from the default values of the struct?
-    let default_config = format!(r#"version = "{VERSION}"
+    let default_config = format!(
+        r#"# Config format, not the app version. Only --migrate-config needs to change it.
+version = "{CONFIG_VERSION}"
 
 # [format]
 # Deduplicate icons if enable.
@@ -349,7 +413,8 @@ aProgram = "^$" # will match null title for aProgram
 9 = "nine"
 10 = "ten"
 
-"#);
+"#
+    );
 
     let mut config_file = File::create(cfg_path)?;
     write!(&mut config_file, "{}", default_config.trim())?;
@@ -643,15 +708,230 @@ mod tests {
         assert_rules_in_file_order(&config.unwrap());
     }
 
+    /// Loads `content` from a file, returns the config and the file as it is afterwards.
+    fn load(name: &str, content: &str, migrate: bool) -> (ConfigFile, String) {
+        let path = write_config(name, content);
+        let config = read_config_file(Some(path.clone()), false, migrate);
+        let after = fs::read_to_string(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        (config.unwrap(), after)
+    }
+
+    fn needs_migration(content: &str) -> bool {
+        let config: ConfigFileRaw = toml::from_str(content).unwrap();
+        config.needs_migration().unwrap()
+    }
+
+    fn title_rules(rules: &[(Regex, Vec<(Regex, String)>)]) -> Vec<(&str, Vec<(&str, &str)>)> {
+        rules
+            .iter()
+            .map(|(class, titles)| {
+                let titles = titles.iter().map(|(re, icon)| (re.as_str(), icon.as_str()));
+                (class.as_str(), titles.collect())
+            })
+            .collect()
+    }
+
+    // As generated by 1.0.0, without the comments.
+    const CONFIG_1_0: &str = r#"
+[icons]
+"DEFAULT" = "{class}: {title}"
+"(?i)Kitty" = "term"
+
+[icons_active]
+DEFAULT = "*{icon}*"
+
+[title."(?i)kitty"]
+"(?i)neomutt" = "neomutt"
+
+[title_active."(?i)firefox"]
+"(?i)twitch" = "<span color='purple'>{icon}</span>"
+
+[exclude]
+"(?i)fcitx" = ".*"
+"#;
+
+    // Every setting of the format that CONFIG_VERSION names.
+    const CURRENT_FORMAT: &str = r#"
+version = "1.1.0"
+
+[format]
+dedup = true
+dedup_inactive_fullscreen = true
+delim = "1"
+workspace = "2"
+workspace_empty = "3"
+client = "4"
+client_fullscreen = "5"
+client_active = "6"
+client_dup = "7"
+client_dup_active = "8"
+client_dup_fullscreen = "9"
+
+[class]
+a = "1"
+[class_active]
+a = "2"
+[initial_class]
+a = "3"
+[initial_class_active]
+a = "4"
+[workspaces_name]
+1 = "5"
+[title_in_class.a]
+b = "6"
+[title_in_class_active.a]
+b = "7"
+[title_in_initial_class.a]
+b = "8"
+[title_in_initial_class_active.a]
+b = "9"
+[initial_title_in_class.a]
+b = "10"
+[initial_title_in_class_active.a]
+b = "11"
+[initial_title_in_initial_class.a]
+b = "12"
+[initial_title_in_initial_class_active.a]
+b = "13"
+[exclude]
+a = "14"
+"#;
+
     #[test]
-    fn test_migrated_config_keeps_rule_order() {
-        let path = write_config("migrate.toml", ORDERED_CONFIG);
-        read_config_file(Some(path.clone()), false, true).unwrap();
-        let migrated = fs::read_to_string(&path).unwrap();
-        let config = read_config_file(Some(path.clone()), false, false);
+    fn test_config_format_matches_config_version() {
+        let expected: toml::Table = toml::from_str(CURRENT_FORMAT).unwrap();
+        let config: ConfigFileRaw = toml::from_str(CURRENT_FORMAT).unwrap();
+        let actual: toml::Table = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+
+        let help = "is no longer read under this name. If the config format changed, raise \
+            CONFIG_VERSION, convert old files in ConfigFileRaw::migrate, then update this test";
+        assert_eq!(config.version, CONFIG_VERSION, "update CURRENT_FORMAT too");
+        for (key, value) in &expected {
+            if key == "format" {
+                for (key, value) in value.as_table().unwrap() {
+                    assert_eq!(
+                        actual["format"].get(key),
+                        Some(value),
+                        "format.{key} {help}"
+                    );
+                }
+            } else {
+                assert_eq!(actual.get(key), Some(value), "{key} {help}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_no_migration_when_format_did_not_change() {
+        for version in ["1.1.0", "1.1.16", "1.2.1", "1.2.2", "99.0.0"] {
+            let config = CURRENT_FORMAT.replace("1.1.0", version);
+            assert!(!needs_migration(&config), "{version}");
+        }
+        // Without a version, only the names in use can tell.
+        assert!(!needs_migration(ORDERED_CONFIG));
+        assert!(!needs_migration(""));
+        assert!(!needs_migration(include_str!("../../config.toml.example")));
+    }
+
+    #[test]
+    fn test_default_config_needs_no_migration() {
+        let path = write_config("default.toml", "");
+        let default_config = create_default_config(&path);
         fs::remove_file(path).unwrap();
 
-        assert!(migrated.contains(&format!("version = \"{VERSION}\"")));
-        assert_rules_in_file_order(&config.unwrap());
+        assert!(!needs_migration(&default_config.unwrap()));
+    }
+
+    #[test]
+    fn test_old_format_needs_migration() {
+        assert!(needs_migration(CONFIG_1_0));
+        assert!(needs_migration("version = \"1.0.0\""));
+        // The README showed the old names until 1.2.2.
+        assert!(needs_migration(
+            "version = \"1.2.1\"\n[title.kitty]\nvim = \"v\""
+        ));
+        assert!(needs_migration(
+            "version = \"1.2.1\"\n[title_active.kitty]\nvim = \"v\""
+        ));
+    }
+
+    #[test]
+    fn test_unknown_title_settings_are_still_ignored() {
+        for config in ["title = \"My config\"", "[title]\nvim = \"v\""] {
+            assert!(!needs_migration(config), "{config}");
+        }
+    }
+
+    #[test]
+    fn test_nothing_to_migrate_leaves_the_file_alone() {
+        for config in [CURRENT_FORMAT, ORDERED_CONFIG] {
+            let config = format!("# my comment\n{config}");
+            assert_eq!(load("untouched.toml", &config, true).1, config);
+        }
+    }
+
+    #[test]
+    fn test_old_format_is_only_rewritten_on_request() {
+        assert_eq!(load("prompt.toml", CONFIG_1_0, false).1, CONFIG_1_0);
+    }
+
+    #[test]
+    fn test_migration_keeps_old_rules() {
+        let (_, migrated) = load("old.toml", CONFIG_1_0, true);
+        assert!(!needs_migration(&migrated));
+
+        let (config, _) = load("old-again.toml", &migrated, false);
+        assert_eq!(config.class[1].0.as_str(), "(?i)Kitty");
+        assert_eq!(config.class_active[0].1, "*{icon}*");
+        assert_eq!(config.exclude[0].0.as_str(), "(?i)fcitx");
+        assert_eq!(
+            title_rules(&config.title_in_class),
+            [("(?i)kitty", vec![("(?i)neomutt", "neomutt")])]
+        );
+        assert_eq!(
+            title_rules(&config.title_in_class_active),
+            [(
+                "(?i)firefox",
+                vec![("(?i)twitch", "<span color='purple'>{icon}</span>")]
+            )]
+        );
+    }
+
+    #[test]
+    fn test_migration_puts_old_title_rules_after_current_ones() {
+        let content = r#"
+[title.firefox]
+youtube = "old yt"
+google = "gg"
+
+[title.kitty]
+vim = "v"
+
+[title_in_class.foot]
+vim = "v"
+
+[title_in_class.firefox]
+youtube = "yt"
+"#;
+        let (config, _) = load("mixed.toml", content, true);
+        assert_eq!(
+            title_rules(&config.title_in_class),
+            [
+                ("foot", vec![("vim", "v")]),
+                ("firefox", vec![("youtube", "yt"), ("google", "gg")]),
+                ("kitty", vec![("vim", "v")]),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_migrated_config_keeps_rule_order() {
+        let old_config = format!("version = \"1.0.0\"\n{ORDERED_CONFIG}");
+        let (_, migrated) = load("migrate.toml", &old_config, true);
+        let (config, _) = load("migrated.toml", &migrated, false);
+
+        assert!(migrated.contains(&format!("version = \"{CONFIG_VERSION}\"")));
+        assert_rules_in_file_order(&config);
     }
 }
